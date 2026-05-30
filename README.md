@@ -97,7 +97,13 @@ cachet verify <failure-id>
 
 `verify` replays the request and captures the git diff of your fix (uncommitted changes, else the last commit). The diff is **redacted before it leaves your machine**, then sent with the failure to the LLM resolver. The structured result (root cause, fix, category, confidence) is stored globally in `~/.cachet/cases/` and indexed by fingerprint. Low-confidence and duplicate resolutions are filtered out.
 
-Future calls to `cachet ask` for the same endpoint + error pattern automatically inject matching cases — and **tiered recall** also surfaces near-identical failures (e.g. a `500` vs `503`, or `timeout` vs `read_timeout`), so the memory fires even when the fingerprint isn't an exact match.
+Future calls to `cachet ask` for the same endpoint + error pattern automatically inject matching cases via **tiered recall**:
+
+1. **Exact** fingerprint match.
+2. **Component-wise** — same route/error-type/method/status-class, so a `500` vs `503` or `timeout` vs `read_timeout` still resurfaces the fix.
+3. **Semantic** (optional) — embedding similarity, catching cases that share *meaning* but neither fingerprint nor components.
+
+Tier 3 is opt-in. Add an `embeddings` block to `cachet.config.json` (`provider: "openai"` or `"ollama"` for fully-local, no-cost embeddings); without it, tiers 1–2 run with zero extra network calls.
 
 ### 5. Browse your knowledge base
 
