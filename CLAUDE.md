@@ -48,42 +48,68 @@ cachet-cli/
 ├── go.mod / go.sum
 │
 ├── cmd/                            # cobra command definitions (thin layer only)
-│   ├── root.go                     # root cmd, persistent flags, .cachet/ init
+│   ├── root.go                     # root cmd; config Load+Validate+Warnings in PersistentPreRunE
+│   ├── storage.go                  # shared newLocalStore/newGlobalStore/newIndex helpers
+│   ├── output.go                   # persistent --json flag + printJSON helper
 │   ├── capture.go                  # cachet capture (stdin JSON or flags)
-│   ├── ask.go                      # cachet ask <id> / --latest
-│   ├── latest.go                   # cachet latest
+│   ├── ask.go                      # cachet ask <id> / --latest / --json (tiered recall + verify nudge)
+│   ├── latest.go                   # cachet latest / --json
 │   ├── dev.go                      # cachet dev --command --port --proxy-port
 │   ├── proxy.go                    # cachet proxy --port --target
+│   ├── serve.go                    # cachet serve --port (HTTP ingest endpoint)
+│   ├── mcp.go                      # cachet mcp (stdio MCP server)
+│   ├── tui.go                      # cachet tui (interactive browser)
+│   ├── stats.go                    # cachet stats / --json (analytics)
 │   ├── watch.go                    # cachet watch --ngrok
-│   ├── verify.go                   # cachet verify <id>
-│   ├── cases.go                    # cachet cases
-│   ├── show.go                     # cachet show <case-id>
-│   └── replay.go                   # cachet replay <id>
+│   ├── verify.go                   # cachet verify <id> / --latest (redacts diff, confidence gate, dedup)
+│   ├── cases.go                    # cachet cases / --json (full IDs)
+│   ├── show.go                     # cachet show <case-id> / --json
+│   ├── replay.go                   # cachet replay <id>
+│   ├── delete.go                   # cachet delete <case-id>
+│   ├── prune.go                    # cachet prune --recent / --min-confidence
+│   └── reindex.go                  # cachet reindex (rebuild index from cases)
 │
 ├── internal/
 │   ├── core/
-│   │   ├── fingerprint.go          # METHOD:NORMALIZED_ROUTE:STATUS:ERROR_TYPE
-│   │   ├── formatter.go            # failure + past cases → TOON-encoded LLM prompt
-│   │   ├── redact.go               # strip auth headers, mask tokens/emails
-│   │   ├── resolver.go             # git diff + LLM response → structured Case
+│   │   ├── fingerprint.go          # METHOD:NORMALIZED_ROUTE:STATUS:ERROR_TYPE (+ NormalizeErrorType, entropy-gated id collapse)
+│   │   ├── formatter.go            # failure + past cases → TOON prompt, untrusted-data fenced
+│   │   ├── recall.go               # ScoreFingerprint / RankCases — component-wise tiered recall
+│   │   ├── redact.go               # headers + RedactURL (query/userinfo) + expanded secret patterns
+│   │   ├── resolver.go             # LLM response → Case (confidence defaults 0.0, no clamp)
 │   │   └── toon.go                 # TOON encoder (toonFailure, toonCases) for LLM input
 │   │
 │   ├── pipeline/
-│   │   └── ingest.go               # shared redact→fingerprint→store sequence
+│   │   └── ingest.go               # redact→fingerprint→store; ALWAYS regenerates ID server-side
 │   │
 │   ├── devserver/
-│   │   └── supervisor.go           # dev server + proxy supervisor (autoArm mode)
+│   │   ├── supervisor.go           # dev server + proxy supervisor (autoArm mode)
+│   │   ├── supervisor_unix.go      # process-group create + SIGTERM/SIGKILL to -pgid (!windows)
+│   │   └── supervisor_windows.go   # windows process termination
 │   │
 │   ├── proxy/
-│   │   └── proxy.go                # reverse proxy with capture transport
+│   │   └── proxy.go                # stream-safe capture (tee bounded prefix), gzip-decode, bounded worker pool
+│   │
+│   ├── ingest/
+│   │   └── server.go               # HTTP ingest endpoint → pipeline.Ingest (cachet serve)
+│   │
+│   ├── mcp/
+│   │   └── server.go               # stdio JSON-RPC MCP server over storage+core read paths (cachet mcp)
+│   │
+│   ├── tui/
+│   │   ├── model.go / view.go / tui.go  # bubbletea browser for failures + cases (cachet tui)
+│   │
+│   ├── analytics/
+│   │   └── analytics.go            # pure Compute/Regressions over cases+failures (cachet stats)
 │   │
 │   ├── watcher/
 │   │   └── ngrok.go                # ngrok inspection API poller
 │   │
 │   ├── storage/
-│   │   ├── local.go                # .cachet/recent/<id>.json + LatestID()
-│   │   ├── global.go               # ~/.cachet/cases/<id>.json
-│   │   └── index.go                # ~/.cachet/index.json (fingerprint→[case_ids])
+│   │   ├── validate.go             # ValidateID + containedJoin (path-traversal defense)
+│   │   ├── atomic.go               # writeFileAtomic (temp+fsync+rename, 0600)
+│   │   ├── local.go                # .cachet/recent/<id>.json + LatestID() + DeleteFailure
+│   │   ├── global.go               # NewGlobalStore(baseDir) → cases/<id>.json + DeleteCase
+│   │   └── index.go                # NewIndex(baseDir): corruption-recovery, lock, RebuildFromCases
 │   │
 │   └── llm/
 │       ├── adapter.go              # LLMAdapter interface
@@ -133,6 +159,9 @@ Example: `GET /users/123 404 not_found` → `GET:/users/:id:404:not_found`
 4. **`capture` and `latest` never make network calls.** Only `ask`, `verify`, `replay`, `proxy`, and `watch` touch the network.
 5. **No-config mode must always work.** If `cachet.config.json` is absent or has no provider, `ask` prints the prompt to stdout instead of erroring.
 6. **LLM prompts use TOON, not JSON.** Storage stays JSON; TOON encoding (`internal/core/toon.go`) is applied only at the LLM input boundary in `BuildPrompt` and `BuildResolverPrompt`. Do not pass raw JSON objects into prompts.
+7. **Redaction also covers the git diff, request URL/query, and header values.** `verify` must `RedactString` the diff before `BuildResolverPrompt`; `RedactFailure` runs `RedactURL` and pattern-scans retained header values. The diff is the highest-secret-density input — never send it raw.
+8. **Externally-supplied IDs are never trusted as paths.** `pipeline.Ingest` always regenerates `f.ID`; every storage read/write calls `ValidateID` + `containedJoin`. IDs from stdin JSON, CLI args, or HTTP bodies must pass validation.
+9. **The proxy never alters bytes forwarded to the client/upstream.** Only a bounded prefix is teed for capture (and gzip-decoded for the stored copy); the live stream is untouched.
 
 ---
 
@@ -228,7 +257,9 @@ The stdout adapter prints the fully-built prompt and exits 0. It is not an error
 | 2 | verify, replay, memory injection, OpenAI adapter | Complete |
 | 3 | proxy, watch (ngrok), latest, pipeline refactor | Complete |
 | 3b | `cachet dev` — dev server + proxy supervisor, autoArm, DevConfig | Complete |
-| 4 | shell completion, goreleaser, brew tap | Not started |
+| 4 | Foundation hardening — path-traversal fix, atomic+recoverable storage, redaction everywhere (diff/URL/headers), tiered recall, proxy stream-safety+gzip, dev process-group kill, config validation, tests for all packages | Complete |
+| 5 | MCP server, HTTP ingest + framework SDK shims, TUI browser, cross-case analytics, lifecycle cmds (delete/prune/reindex), `--json` output | Complete |
+| 6 | shell completion, goreleaser, brew tap | Not started |
 
 ---
 
