@@ -17,6 +17,7 @@ var showCmd = &cobra.Command{
 }
 
 func init() {
+	showCmd.Flags().BoolVar(&outputJSON, "json", false, "output machine-readable JSON")
 	rootCmd.AddCommand(showCmd)
 }
 
@@ -30,6 +31,10 @@ func runShow(cmd *cobra.Command, args []string) error {
 	c, err := gs.ReadCase(id)
 	if err != nil {
 		return err
+	}
+
+	if outputJSON {
+		return printJSON(c)
 	}
 
 	var sb strings.Builder
