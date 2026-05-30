@@ -95,9 +95,9 @@ After you fix the bug:
 cachet verify <failure-id>
 ```
 
-`verify` replays the request, captures `git diff HEAD~1`, and sends both to the LLM resolver. The structured result (root cause, fix, category, confidence) is stored globally in `~/.cachet/cases/` and indexed by fingerprint.
+`verify` replays the request and captures the git diff of your fix (uncommitted changes, else the last commit). The diff is **redacted before it leaves your machine**, then sent with the failure to the LLM resolver. The structured result (root cause, fix, category, confidence) is stored globally in `~/.cachet/cases/` and indexed by fingerprint. Low-confidence and duplicate resolutions are filtered out.
 
-Future calls to `cachet ask` for the same endpoint + error pattern automatically inject matching cases into the prompt.
+Future calls to `cachet ask` for the same endpoint + error pattern automatically inject matching cases — and **tiered recall** also surfaces near-identical failures (e.g. a `500` vs `503`, or `timeout` vs `read_timeout`), so the memory fires even when the fingerprint isn't an exact match.
 
 ### 5. Browse your knowledge base
 
@@ -185,11 +185,35 @@ cachet dev --command "npm run dev" --port 3000 --proxy-port 8080
 | `cachet dev` | Start dev server + proxy together (configure once, replaces your dev command) |
 | `cachet proxy` | Auto-capture via local reverse proxy |
 | `cachet watch` | Auto-capture from ngrok tunnel |
-| `cachet verify <id>` | Replay + diff → resolve → store case |
+| `cachet serve` | HTTP ingest endpoint for app/framework middleware (see `examples/`) |
+| `cachet mcp` | MCP server (stdio) — let Claude Code / Cursor query cachet's memory |
+| `cachet tui` | Interactive browser for failures + cases |
+| `cachet stats` | Recurrence counts, category trends, and regressions |
+| `cachet verify <id>` \| `--latest` | Replay + diff → resolve → store case (the diff is redacted first) |
 | `cachet replay <id>` | Re-execute the stored request |
 | `cachet cases` | List all resolved cases |
 | `cachet show <id>` | Inspect a single case |
+| `cachet delete <id>` | Delete a resolved case |
+| `cachet prune` | Clean up failures / low-confidence cases (`--recent`, `--min-confidence`) |
+| `cachet reindex` | Rebuild the fingerprint index from stored cases |
 | `cachet config init` | Interactive setup wizard |
+
+`ask`, `cases`, `show`, `latest`, and `stats` accept `--json` for piping to `jq` or AI agents.
+
+### Use as an MCP server
+
+Let an AI coding agent query cachet's learned memory while it debugs — no copy-paste:
+
+```json
+{ "mcpServers": { "cachet": { "command": "cachet", "args": ["mcp"] } } }
+```
+
+Tools exposed: `list_recent_failures`, `get_failure`, `get_latest_failure`, `search_cases`, `build_prompt`.
+
+### Capture from your app
+
+Run `cachet serve` and POST failures from a thin middleware — copy-paste shims for
+Express, Next.js, FastAPI, and Go net/http live in [`examples/`](examples/).
 
 ---
 
@@ -197,9 +221,11 @@ cachet dev --command "npm run dev" --port 3000 --proxy-port 8080
 
 Secrets are stripped **before** any prompt is built, LLM call is made, or data is written to disk.
 
+Redaction runs on request/response bodies, the **request URL and query string** (userinfo and `?token=`/`?api_key=` style params), retained **header values**, and the **git diff** in `verify`.
+
 Defaults (always applied):
-- Headers: `Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`, `X-Auth-Token`
-- Values: Bearer tokens (case-insensitive), JWTs, email addresses, AWS key IDs
+- Headers: `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`, `X-Auth-Token`, `X-Session-Token`, and more
+- Values: Bearer tokens, JWTs, emails, AWS keys, plus GitHub / OpenAI / Stripe / Slack / Google keys, PEM private-key blocks, and DB connection strings with credentials
 
 Add custom patterns in `cachet.config.json`:
 ```json
