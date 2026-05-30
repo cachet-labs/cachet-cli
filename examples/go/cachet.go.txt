@@ -1,0 +1,95 @@
+// cachet — net/http middleware (Go)
+//
+// Wrap your handler/mux so any 5xx response or panic is POSTed to a running
+// `cachet serve` instance, then the panic is re-raised.
+//
+//	mux := http.NewServeMux()
+//	// ...register routes...
+//	http.ListenAndServe(":3000", cachet.Capture(mux))
+//
+// Start the receiver first:  cachet serve   (listens on 127.0.0.1:8088)
+//
+// This file uses the .go.txt extension so it is NOT compiled into the cachet
+// module. Copy it into your own project as cachet.go and set the package name.
+
+package cachet
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"os"
+	"runtime/debug"
+	"time"
+)
+
+func cachetURL() string {
+	if v := os.Getenv("CACHET_URL"); v != "" {
+		return v
+	}
+	return "http://localhost:8088/ingest"
+}
+
+// statusRecorder captures the response status code written by the wrapped handler.
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func report(r *http.Request, status int, errType, msg, stack string) {
+	payload := map[string]any{
+		"request":  map[string]any{"method": r.Method, "url": r.URL.Path, "headers": flatten(r.Header)},
+		"response": map[string]any{"status": status},
+		"error":    map[string]any{"type": errType, "message": msg, "stack": stack},
+	}
+	body, _ := json.Marshal(payload)
+	go func() { // fire-and-forget: never block the request on telemetry
+		client := &http.Client{Timeout: 2 * time.Second}
+		resp, err := client.Post(cachetURL(), "application/json", bytes.NewReader(body))
+		if err == nil {
+			resp.Body.Close()
+		}
+	}()
+}
+
+func flatten(h http.Header) map[string]string {
+	out := make(map[string]string, len(h))
+	for k, v := range h { // cachet redacts auth headers server-side
+		if len(v) > 0 {
+			out[k] = v[0]
+		}
+	}
+	return out
+}
+
+// Capture wraps next, reporting 5xx responses and panics to cachet.
+func Capture(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		defer func() {
+			if v := recover(); v != nil {
+				report(r, http.StatusInternalServerError, "panic", toString(v), string(debug.Stack()))
+				panic(v) // re-raise so your own recovery/logging still runs
+			}
+		}()
+		next.ServeHTTP(rec, r)
+		if rec.status >= 500 {
+			report(r, rec.status, "HTTPError", http.StatusText(rec.status), "")
+		}
+	})
+}
+
+func toString(v any) string {
+	if e, ok := v.(error); ok {
+		return e.Error()
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return "panic"
+}

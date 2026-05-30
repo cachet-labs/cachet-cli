@@ -25,6 +25,7 @@ Filter examples:
 
 func init() {
 	casesCmd.Flags().StringVar(&casesFilter, "filter", "", "filter by field (category=<val> or confidence=<min>)")
+	casesCmd.Flags().BoolVar(&outputJSON, "json", false, "output machine-readable JSON")
 	rootCmd.AddCommand(casesCmd)
 }
 
@@ -42,6 +43,13 @@ func runCases(cmd *cobra.Command, args []string) error {
 	cases, err := applyFilter(all, casesFilter)
 	if err != nil {
 		return fmt.Errorf("invalid filter: %w", err)
+	}
+
+	if outputJSON {
+		if cases == nil {
+			cases = []*core.Case{}
+		}
+		return printJSON(cases)
 	}
 
 	if len(cases) == 0 {

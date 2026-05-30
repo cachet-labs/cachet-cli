@@ -38,6 +38,7 @@ If no LLM is configured the prompt is printed to stdout (pipe-ready):
 func init() {
 	askCmd.Flags().BoolVar(&askClipboard, "clipboard", false, "copy response to clipboard")
 	askCmd.Flags().BoolVar(&askLatest, "latest", false, "diagnose the most recently captured failure")
+	askCmd.Flags().BoolVar(&outputJSON, "json", false, "output machine-readable JSON {fingerprint, diagnosis}")
 	rootCmd.AddCommand(askCmd)
 }
 
@@ -76,6 +77,30 @@ func runAsk(cmd *cobra.Command, args []string) error {
 
 	prompt := core.BuildPrompt(failure, cases)
 	adapter := selectAdapter(cfg)
+
+	// Machine-readable mode: never print the styled box or the prompt side-effect.
+	// With no LLM configured we return the built prompt + matched cases; with an
+	// LLM we return the diagnosis text.
+	if outputJSON {
+		if _, isStdout := adapter.(*llm.StdoutAdapter); isStdout {
+			return printJSON(map[string]any{
+				"failure_id":    failure.ID,
+				"fingerprint":   failure.Fingerprint,
+				"similar_cases": cases,
+				"prompt":        prompt,
+			})
+		}
+		response, err := adapter.Ask(prompt)
+		if err != nil {
+			return fmt.Errorf("ask: %w", err)
+		}
+		return printJSON(map[string]any{
+			"failure_id":    failure.ID,
+			"fingerprint":   failure.Fingerprint,
+			"similar_cases": cases,
+			"diagnosis":     response,
+		})
+	}
 
 	switch adapter.(type) {
 	case *llm.StdoutAdapter:
