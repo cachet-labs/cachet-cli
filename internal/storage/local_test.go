@@ -12,7 +12,7 @@ func TestLocalStoreRoundtrip(t *testing.T) {
 	store := NewLocalStore(dir)
 
 	f := &core.Failure{
-		ID:          "f_test-001",
+		ID:          "f_550e8400-e29b-41d4-a716-446655440000",
 		CapturedAt:  time.Now().UTC().Truncate(time.Second),
 		Fingerprint: "POST:/pay:500:timeout",
 		Request:     core.Request{Method: "POST", URL: "/pay"},

@@ -15,9 +15,12 @@ import (
 // f to disk directly — this function is the single enforcement point for
 // invariant #1 (redaction is always first).
 func Ingest(f *core.Failure, cfg *config.Config, store *storage.LocalStore) (*core.Failure, error) {
-	if f.ID == "" {
-		f.ID = "f_" + uuid.New().String()
-	}
+	// Always regenerate the ID server-side. A caller-supplied id (e.g. from
+	// stdin JSON or an HTTP ingest body) must never be trusted: it would
+	// otherwise flow into a filesystem path and enable traversal (write
+	// outside the store). The storage layer also validates, but regenerating
+	// here is the authoritative defense.
+	f.ID = "f_" + uuid.New().String()
 	if f.CapturedAt.IsZero() {
 		f.CapturedAt = time.Now().UTC()
 	}

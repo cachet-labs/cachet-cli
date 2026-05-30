@@ -13,28 +13,32 @@ const openAIEndpoint = "https://api.openai.com/v1/chat/completions"
 
 // OpenAIAdapter calls the OpenAI chat completions API using raw HTTP (no SDK).
 type OpenAIAdapter struct {
-	apiKey string
-	model  string
-	client *http.Client
+	apiKey      string
+	model       string
+	temperature float64
+	client      *http.Client
 }
 
-// NewOpenAIAdapter creates an adapter for the given API key and model.
-func NewOpenAIAdapter(apiKey, model string) *OpenAIAdapter {
+// NewOpenAIAdapter creates an adapter for the given API key, model, and sampling
+// temperature.
+func NewOpenAIAdapter(apiKey, model string, temperature float64) *OpenAIAdapter {
 	if model == "" {
 		model = "gpt-4o"
 	}
 	return &OpenAIAdapter{
-		apiKey: apiKey,
-		model:  model,
-		client: &http.Client{Timeout: 120 * time.Second},
+		apiKey:      apiKey,
+		model:       model,
+		temperature: temperature,
+		client:      &http.Client{Timeout: 120 * time.Second},
 	}
 }
 
 // Ask sends prompt to the OpenAI chat completions API and returns the text response.
 func (o *OpenAIAdapter) Ask(prompt string) (string, error) {
 	body, err := json.Marshal(map[string]any{
-		"model":      o.model,
-		"max_tokens": 4096,
+		"model":       o.model,
+		"max_tokens":  4096,
+		"temperature": o.temperature,
 		"messages": []map[string]string{
 			{"role": "user", "content": prompt},
 		},

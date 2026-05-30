@@ -11,10 +11,13 @@ func TestNormalizeRoute(t *testing.T) {
 		{"/users/123", "/users/:id"},
 		{"/users/123/orders/456", "/users/:id/orders/:id"},
 		{"/users/550e8400-e29b-41d4-a716-446655440000", "/users/:id"},
-		{"/items/abc123def456ghi789jkl012mno345", "/items/:id"}, // >24 char alphanum
+		{"/items/abc123def456ghi789jkl012mno345", "/items/:id"}, // long hi-entropy token
 		{"/search?q=foo", "/search"},
 		{"https://api.example.com/users/42/orders", "/users/:id/orders"},
-		{"/v1/payments/pay_1234567890abcdef", "/v1/payments/pay_1234567890abcdef"}, // mixed prefix, short
+		{"/v1/payments/pay_1234567890abcdef", "/v1/payments/:id"},                                        // typed id (pay_… 20 chars, digits+letters) → collapses
+		{"/blog/this-is-a-very-long-readable-slug-name", "/blog/this-is-a-very-long-readable-slug-name"}, // all-letters slug must NOT collapse
+		{"/users/123/", "/users/:id"},                                                                    // trailing slash stripped
+		{"/", "/"},                                                                                       // root preserved
 	}
 	for _, tt := range tests {
 		got := NormalizeRoute(tt.in)

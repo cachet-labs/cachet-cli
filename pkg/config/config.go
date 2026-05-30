@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"regexp"
 
 	"github.com/spf13/viper"
 )
@@ -56,4 +57,51 @@ func Load() (*Config, error) {
 	}
 
 	return &cfg, nil
+}
+
+// Validate returns a hard error for configuration values that would fail at
+// runtime: an unknown non-empty provider, a temperature outside [0, 2], or a
+// redact pattern that does not compile. It is intentionally separate from Load
+// so that Load stays lenient (no-config mode and `cachet --help` must work);
+// the cmd layer is expected to call Validate before performing real work.
+//
+// An empty provider is allowed (no-config / stdout fallback). A clean or empty
+// Config returns nil.
+func (c *Config) Validate() error {
+	switch c.Provider {
+	case "", "anthropic", "openai":
+		// allowed
+	default:
+		return fmt.Errorf("unknown provider %q (allowed: anthropic, openai)", c.Provider)
+	}
+
+	if c.Temperature < 0 || c.Temperature > 2 {
+		return fmt.Errorf("temperature %v out of range (must be between 0 and 2)", c.Temperature)
+	}
+
+	for _, p := range c.Redact.Patterns {
+		if _, err := regexp.Compile(p); err != nil {
+			return fmt.Errorf("invalid redact pattern %q: %w", p, err)
+		}
+	}
+
+	return nil
+}
+
+// Warnings returns soft notices about a configuration that is usable but likely
+// not what the user intended. These are NOT errors — the CLI should print them
+// and continue. Returns nil when there is nothing to warn about.
+func (c *Config) Warnings() []string {
+	var warnings []string
+
+	if c.Provider != "" && c.APIKey == "" {
+		warnings = append(warnings,
+			fmt.Sprintf("provider %q set but apiKey is empty — falling back to stdout mode", c.Provider))
+	}
+	if c.Provider == "" && c.APIKey != "" {
+		warnings = append(warnings,
+			"apiKey set but provider is empty — falling back to stdout mode (set provider to 'anthropic' or 'openai')")
+	}
+
+	return warnings
 }
