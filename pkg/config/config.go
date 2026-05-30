@@ -8,12 +8,35 @@ import (
 )
 
 type Config struct {
-	Provider    string       `mapstructure:"provider"`
-	APIKey      string       `mapstructure:"apiKey"`
-	Model       string       `mapstructure:"model"`
-	Temperature float64      `mapstructure:"temperature"`
-	Redact      RedactConfig `mapstructure:"redact"`
-	Dev         DevConfig    `mapstructure:"dev"`
+	Provider    string          `mapstructure:"provider"`
+	APIKey      string          `mapstructure:"apiKey"`
+	Model       string          `mapstructure:"model"`
+	Temperature float64         `mapstructure:"temperature"`
+	Redact      RedactConfig    `mapstructure:"redact"`
+	Dev         DevConfig       `mapstructure:"dev"`
+	Embeddings  EmbeddingConfig `mapstructure:"embeddings"`
+}
+
+// EmbeddingConfig enables tier-2 semantic recall. It is entirely optional: when
+// Provider is empty, cachet uses component-wise (tier-1) recall only and makes
+// no embedding network calls. Provider is "openai" or "ollama".
+type EmbeddingConfig struct {
+	Provider string `mapstructure:"provider"` // "openai" | "ollama" | "" (off)
+	APIKey   string `mapstructure:"apiKey"`   // openai key (ignored for ollama)
+	Model    string `mapstructure:"model"`    // optional; provider default otherwise
+	URL      string `mapstructure:"url"`      // ollama base URL (default http://localhost:11434)
+}
+
+// Enabled reports whether an embedding provider is configured.
+func (e EmbeddingConfig) Enabled() bool {
+	switch e.Provider {
+	case "openai":
+		return e.APIKey != ""
+	case "ollama":
+		return true // local; no key required
+	default:
+		return false
+	}
 }
 
 type RedactConfig struct {

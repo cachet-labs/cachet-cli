@@ -67,7 +67,7 @@ func runAsk(cmd *cobra.Command, args []string) error {
 	}
 
 	// Inject up to 3 similar cases above the confidence threshold.
-	cases, err := loadSimilarCases(failure.Fingerprint)
+	cases, err := loadSimilarCases(failure)
 	if err != nil {
 		ui.Info(fmt.Sprintf("could not load similar cases: %v", err))
 	}
@@ -151,53 +151,89 @@ func runAsk(cmd *cobra.Command, args []string) error {
 // maxInjectedCases caps how many past cases are injected into a prompt.
 const maxInjectedCases = 3
 
+// minEmbeddingSimilarity is the cosine-similarity floor for a semantically-
+// recalled case to be trusted enough to inject.
+const minEmbeddingSimilarity = 0.6
+
 // loadSimilarCases returns up to maxInjectedCases past cases relevant to the
-// given fingerprint, ranked by similarity. It first tries an exact index hit;
-// if that yields too few, it falls back to scanning all cases and ranking them
-// component-wise (route/error-type/method/status-class) via core.RankCases, so
-// near-identical failures — recorded as 500 vs 503, or timeout vs read_timeout —
-// still resurface the relevant fix instead of cold-starting.
-func loadSimilarCases(fingerprint string) ([]*core.Case, error) {
+// failure, ranked by similarity across three tiers:
+//   - Tier 1: exact fingerprint hits from the index.
+//   - Tier 2: component-wise scoring (route/error-type/method/status-class) via
+//     core.RankCases, so near-identical failures (500 vs 503, timeout vs
+//     read_timeout) still resurface the right fix.
+//   - Tier 3: semantic similarity via embeddings (when configured), catching
+//     cases that share neither fingerprint nor components but the same meaning.
+//
+// Tiers run only as needed: tier 3 (which may make a network call) fires only
+// when the cheap tiers leave us short of maxInjectedCases AND embeddings are on.
+func loadSimilarCases(failure *core.Failure) ([]*core.Case, error) {
+	fingerprint := failure.Fingerprint
 	gs, err := newGlobalStore()
 	if err != nil {
 		return nil, fmt.Errorf("load global store: %w", err)
 	}
 
-	// Tier 1: exact fingerprint hits from the index.
-	exact := map[string]bool{}
+	seen := map[string]bool{}
 	var cases []*core.Case
+	add := func(c *core.Case) {
+		if !seen[c.ID] {
+			seen[c.ID] = true
+			cases = append(cases, c)
+		}
+	}
+
+	// Tier 1: exact fingerprint hits from the index.
 	if idx, err := newIndex(); err == nil {
 		for _, cid := range idx.Lookup(fingerprint) {
 			c, err := gs.ReadCase(cid)
 			if err != nil || c.Confidence < minCaseConfidence {
 				continue
 			}
-			exact[c.ID] = true
-			cases = append(cases, c)
+			add(c)
 		}
 	}
 	if len(cases) >= maxInjectedCases {
 		return cases[:maxInjectedCases], nil
 	}
 
-	// Tier 2: component-wise ranked fallback across the whole case store.
+	// Load the rest of the store once, for tiers 2 and 3.
 	all, err := gs.ListCases()
 	if err != nil {
 		return cases, nil // return whatever the exact tier found
 	}
 	candidates := make([]*core.Case, 0, len(all))
 	for _, c := range all {
-		if exact[c.ID] || c.Confidence < minCaseConfidence {
+		if seen[c.ID] || c.Confidence < minCaseConfidence {
 			continue
 		}
 		candidates = append(candidates, c)
 	}
+
+	// Tier 2: component-wise ranked fallback.
 	for _, c := range core.RankCases(fingerprint, candidates) {
 		if len(cases) >= maxInjectedCases {
-			break
+			return cases, nil
 		}
-		cases = append(cases, c)
+		add(c)
 	}
+	if len(cases) >= maxInjectedCases {
+		return cases, nil
+	}
+
+	// Tier 3: semantic (embedding) recall — only if still short and configured.
+	if emb := selectEmbeddingAdapter(cfg); emb != nil {
+		if vec, err := emb.Embed(core.FailureEmbedText(failure)); err == nil {
+			for _, sc := range core.RankCasesByEmbedding(vec, candidates, minEmbeddingSimilarity) {
+				if len(cases) >= maxInjectedCases {
+					break
+				}
+				add(sc.Case)
+			}
+		} else if ui.IsTTY() {
+			ui.Info(fmt.Sprintf("semantic recall skipped: %v", err))
+		}
+	}
+
 	return cases, nil
 }
 
