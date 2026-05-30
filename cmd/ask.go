@@ -8,7 +8,6 @@ import (
 
 	"github.com/cachet-labs/cachet-cli/internal/core"
 	"github.com/cachet-labs/cachet-cli/internal/llm"
-	"github.com/cachet-labs/cachet-cli/internal/storage"
 	"github.com/cachet-labs/cachet-cli/internal/ui"
 	"github.com/cachet-labs/cachet-cli/pkg/config"
 	"github.com/spf13/cobra"
@@ -45,8 +44,7 @@ func init() {
 func runAsk(cmd *cobra.Command, args []string) error {
 	var id string
 	if askLatest {
-		s := storage.NewLocalStore(".cachet/recent")
-		latest, err := s.LatestID()
+		latest, err := newLocalStore().LatestID()
 		if err != nil {
 			return err
 		}
@@ -61,7 +59,7 @@ func runAsk(cmd *cobra.Command, args []string) error {
 		id = args[0]
 	}
 
-	localStore := storage.NewLocalStore(".cachet/recent")
+	localStore := newLocalStore()
 	failure, err := localStore.ReadFailure(id)
 	if err != nil {
 		return err
@@ -112,36 +110,68 @@ func runAsk(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	// Nudge toward the moat-building step. `verify` is the only command that
+	// writes a Case to memory, and it was previously undiscoverable — so the
+	// case store stayed empty and every ask was a cold start. Surfacing it here
+	// is what makes the learning flywheel actually spin.
+	if ui.IsTTY() {
+		fmt.Println()
+		ui.Hint("When you've fixed it, run:  cachet verify --latest   (records the fix in memory)")
+		fmt.Println()
+	}
+
 	return nil
 }
 
-func loadSimilarCases(fingerprint string) ([]*core.Case, error) {
-	idx, err := storage.NewIndex()
-	if err != nil {
-		return nil, fmt.Errorf("load index: %w", err)
-	}
-	ids := idx.Lookup(fingerprint)
-	if len(ids) == 0 {
-		return nil, nil
-	}
+// maxInjectedCases caps how many past cases are injected into a prompt.
+const maxInjectedCases = 3
 
-	gs, err := storage.NewGlobalStore()
+// loadSimilarCases returns up to maxInjectedCases past cases relevant to the
+// given fingerprint, ranked by similarity. It first tries an exact index hit;
+// if that yields too few, it falls back to scanning all cases and ranking them
+// component-wise (route/error-type/method/status-class) via core.RankCases, so
+// near-identical failures — recorded as 500 vs 503, or timeout vs read_timeout —
+// still resurface the relevant fix instead of cold-starting.
+func loadSimilarCases(fingerprint string) ([]*core.Case, error) {
+	gs, err := newGlobalStore()
 	if err != nil {
 		return nil, fmt.Errorf("load global store: %w", err)
 	}
 
+	// Tier 1: exact fingerprint hits from the index.
+	exact := map[string]bool{}
 	var cases []*core.Case
-	for _, cid := range ids {
-		if len(cases) >= 3 {
-			break
-		}
-		c, err := gs.ReadCase(cid)
-		if err != nil {
-			continue
-		}
-		if c.Confidence >= minCaseConfidence {
+	if idx, err := newIndex(); err == nil {
+		for _, cid := range idx.Lookup(fingerprint) {
+			c, err := gs.ReadCase(cid)
+			if err != nil || c.Confidence < minCaseConfidence {
+				continue
+			}
+			exact[c.ID] = true
 			cases = append(cases, c)
 		}
+	}
+	if len(cases) >= maxInjectedCases {
+		return cases[:maxInjectedCases], nil
+	}
+
+	// Tier 2: component-wise ranked fallback across the whole case store.
+	all, err := gs.ListCases()
+	if err != nil {
+		return cases, nil // return whatever the exact tier found
+	}
+	candidates := make([]*core.Case, 0, len(all))
+	for _, c := range all {
+		if exact[c.ID] || c.Confidence < minCaseConfidence {
+			continue
+		}
+		candidates = append(candidates, c)
+	}
+	for _, c := range core.RankCases(fingerprint, candidates) {
+		if len(cases) >= maxInjectedCases {
+			break
+		}
+		cases = append(cases, c)
 	}
 	return cases, nil
 }
@@ -153,9 +183,9 @@ func selectAdapter(cfg *config.Config) llm.Adapter {
 	}
 	switch cfg.Provider {
 	case "anthropic":
-		return llm.NewAnthropicAdapter(cfg.APIKey, cfg.Model)
+		return llm.NewAnthropicAdapter(cfg.APIKey, cfg.Model, cfg.Temperature)
 	case "openai":
-		return llm.NewOpenAIAdapter(cfg.APIKey, cfg.Model)
+		return llm.NewOpenAIAdapter(cfg.APIKey, cfg.Model, cfg.Temperature)
 	}
 	return &llm.StdoutAdapter{}
 }

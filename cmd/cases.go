@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/cachet-labs/cachet-cli/internal/core"
-	"github.com/cachet-labs/cachet-cli/internal/storage"
 	"github.com/cachet-labs/cachet-cli/internal/ui"
 	"github.com/spf13/cobra"
 )
@@ -30,7 +29,7 @@ func init() {
 }
 
 func runCases(cmd *cobra.Command, args []string) error {
-	gs, err := storage.NewGlobalStore()
+	gs, err := newGlobalStore()
 	if err != nil {
 		return fmt.Errorf("load store: %w", err)
 	}
@@ -66,8 +65,11 @@ func runCases(cmd *cobra.Command, args []string) error {
 	headers := []string{"ID", "FINGERPRINT", "CATEGORY", "CONFIDENCE", "CREATED"}
 	rows := make([][]string, len(cases))
 	for i, c := range cases {
+		// Print the FULL case ID: this table is the copy-paste source for
+		// `cachet show <id>`, which requires an exact match. Truncating it here
+		// (the old behavior) made list→show impossible in a TTY.
 		rows[i] = []string{
-			ui.ShortID(c.ID),
+			c.ID,
 			c.Fingerprint,
 			ui.CategoryBadge(c.Category),
 			ui.ConfidencePct(c.Confidence),
@@ -75,6 +77,8 @@ func runCases(cmd *cobra.Command, args []string) error {
 		}
 	}
 	ui.Table(headers, rows)
+	fmt.Println()
+	ui.Hint("Inspect one with:  cachet show <id>")
 	fmt.Println()
 
 	return nil

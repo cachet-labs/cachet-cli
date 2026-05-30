@@ -11,18 +11,21 @@ import (
 
 // AnthropicAdapter calls the Anthropic Messages API.
 type AnthropicAdapter struct {
-	client anthropic.Client
-	model  string
+	client      anthropic.Client
+	model       string
+	temperature float64
 }
 
-// NewAnthropicAdapter creates an adapter for the given API key and model.
-func NewAnthropicAdapter(apiKey, model string) *AnthropicAdapter {
+// NewAnthropicAdapter creates an adapter for the given API key, model, and
+// sampling temperature.
+func NewAnthropicAdapter(apiKey, model string, temperature float64) *AnthropicAdapter {
 	if model == "" {
 		model = "claude-sonnet-4-6"
 	}
 	return &AnthropicAdapter{
-		client: anthropic.NewClient(option.WithAPIKey(apiKey)),
-		model:  model,
+		client:      anthropic.NewClient(option.WithAPIKey(apiKey)),
+		model:       model,
+		temperature: temperature,
 	}
 }
 
@@ -31,8 +34,9 @@ func (a *AnthropicAdapter) Ask(prompt string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	msg, err := a.client.Messages.New(ctx, anthropic.MessageNewParams{
-		Model:     anthropic.Model(a.model),
-		MaxTokens: 4096,
+		Model:       anthropic.Model(a.model),
+		MaxTokens:   4096,
+		Temperature: anthropic.Float(a.temperature),
 		Messages: []anthropic.MessageParam{
 			anthropic.NewUserMessage(anthropic.NewTextBlock(prompt)),
 		},

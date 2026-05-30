@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/cachet-labs/cachet-cli/internal/storage"
 	"github.com/cachet-labs/cachet-cli/internal/ui"
 	"github.com/spf13/cobra"
 )
@@ -24,7 +23,7 @@ func init() {
 func runShow(cmd *cobra.Command, args []string) error {
 	id := args[0]
 
-	gs, err := storage.NewGlobalStore()
+	gs, err := newGlobalStore()
 	if err != nil {
 		return fmt.Errorf("load store: %w", err)
 	}

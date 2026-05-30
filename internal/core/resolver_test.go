@@ -49,13 +49,13 @@ Confidence: 0.92`,
 			wantErr:     true,
 		},
 		{
-			name: "missing confidence defaults to 0.75",
+			name: "missing confidence defaults to 0.0",
 			response: `Root Cause: bad config
 Fix: fixed config
 Category: config`,
 			fingerprint: "X",
 			wantCat:     "config",
-			wantConf:    0.75,
+			wantConf:    0.0,
 		},
 	}
 
@@ -93,11 +93,19 @@ func TestBuildResolverPrompt(t *testing.T) {
 		Error:       ErrorInfo{Type: "timeout", Message: "upstream timed out"},
 		Response:    Response{Status: 500},
 	}
-	prompt := BuildResolverPrompt(f, "diff --git a/config.go\n+MAX_CONNECTIONS=20")
+	diff := "diff --git a/config.go\n+MAX_CONNECTIONS=20"
+	prompt := BuildResolverPrompt(f, diff)
 
-	for _, want := range []string{"POST:/pay:500:timeout", "git_diff:", "Root Cause:", "Confidence:"} {
+	for _, want := range []string{"POST:/pay:500:timeout", "MAX_CONNECTIONS=20", "Root Cause:", "Confidence:"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt missing %q", want)
+		}
+	}
+	// The strict OUTPUT FORMAT lines must sit OUTSIDE the untrusted-data fence so
+	// the resolver parser still finds them.
+	if idx := strings.Index(prompt, untrustedEnd); idx >= 0 {
+		if strings.Index(prompt, "Root Cause:") < idx {
+			t.Error("Root Cause: instruction must come after the untrusted-data fence")
 		}
 	}
 }

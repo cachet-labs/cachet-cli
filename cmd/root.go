@@ -27,6 +27,24 @@ knowledge base of root causes and fixes.
   cachet show <case-id>`,
 	SilenceUsage:  true,
 	SilenceErrors: true,
+	// Config is loaded here (not in cobra.OnInitialize) so that a malformed
+	// config returns an error through the single Execute() exit path instead of
+	// calling os.Exit deep in initialization. PersistentPreRunE is skipped for
+	// `--help` and `completion`, so those still work even with a broken config.
+	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+		c, err := config.Load()
+		if err != nil {
+			return err
+		}
+		if err := c.Validate(); err != nil {
+			return err
+		}
+		for _, w := range c.Warnings() {
+			ui.Warn(w)
+		}
+		cfg = c
+		return nil
+	},
 }
 
 // Execute is the CLI entrypoint called from main.
@@ -35,19 +53,6 @@ func Execute(v string) {
 	rootCmd.Version = v
 	if err := rootCmd.Execute(); err != nil {
 		ui.Error(err.Error())
-		os.Exit(1)
-	}
-}
-
-func init() {
-	cobra.OnInitialize(initConfig)
-}
-
-func initConfig() {
-	var err error
-	cfg, err = config.Load()
-	if err != nil {
-		ui.Error("config: " + err.Error())
 		os.Exit(1)
 	}
 }

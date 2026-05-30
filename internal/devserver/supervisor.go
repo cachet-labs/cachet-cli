@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/cachet-labs/cachet-cli/internal/core"
 	"github.com/cachet-labs/cachet-cli/internal/proxy"
@@ -47,6 +48,12 @@ func Run(cfg *config.Config, devCfg config.DevConfig, onCapture func(*core.Failu
 	devCmd.Stderr = os.Stderr
 	devCmd.Stdin = os.Stdin
 
+	// Run the dev command in its own process group so that on shutdown we can
+	// terminate the whole tree (sh + the real server it forks), not just the
+	// sh wrapper. Killing only sh would orphan node/vite, which keeps holding
+	// the port and breaks the next `cachet dev` with EADDRINUSE.
+	setProcessGroup(devCmd)
+
 	if err := devCmd.Start(); err != nil {
 		return fmt.Errorf("start dev server: %w", err)
 	}
@@ -71,11 +78,11 @@ func Run(cfg *config.Config, devCfg config.DevConfig, onCapture func(*core.Failu
 
 	select {
 	case <-ctx.Done():
-		_ = devCmd.Process.Kill()
+		shutdownDevGroup(devCmd, devDone)
 		_ = srv.Close()
 		return nil
 	case err := <-proxyErr:
-		_ = devCmd.Process.Kill()
+		shutdownDevGroup(devCmd, devDone)
 		return fmt.Errorf("proxy: %w", err)
 	case err := <-devDone:
 		_ = srv.Close()
@@ -83,5 +90,29 @@ func Run(cfg *config.Config, devCfg config.DevConfig, onCapture func(*core.Failu
 			return fmt.Errorf("dev server exited: %w", err)
 		}
 		return nil
+	}
+}
+
+// devShutdownGrace is how long the dev server's process group is given to exit
+// after SIGTERM before it is force-killed with SIGKILL.
+const devShutdownGrace = 5 * time.Second
+
+// shutdownDevGroup gracefully tears down the dev server's entire process group:
+// it sends SIGTERM to the group, waits up to devShutdownGrace for the process to
+// be reaped via devDone, then escalates to SIGKILL of the group if it is still
+// running. devDone is the channel fed by the goroutine running devCmd.Wait();
+// draining it here also reaps the process so it does not linger as a zombie.
+func shutdownDevGroup(devCmd *exec.Cmd, devDone <-chan error) {
+	_ = terminateGroup(devCmd)
+
+	timer := time.NewTimer(devShutdownGrace)
+	defer timer.Stop()
+
+	select {
+	case <-devDone:
+		return
+	case <-timer.C:
+		_ = killGroup(devCmd)
+		<-devDone
 	}
 }
