@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/cachet-labs/cachet-cli/internal/core"
@@ -58,8 +59,10 @@ type Proxy struct {
 	autoArm      bool        // if true, flip capturing on first healthy upstream response
 	maxBodyBytes int         // bounded prefix retained for storage (not forwarding)
 
-	queue   chan captureJob
-	dropped atomic.Int64 // count of captures dropped due to a full queue
+	queue     chan captureJob
+	dropped   atomic.Int64 // count of captures dropped due to a full queue
+	wg        sync.WaitGroup
+	closeOnce sync.Once
 }
 
 // New creates a Proxy that captures failures immediately.
@@ -85,14 +88,25 @@ func NewWithAutoArm(cfg *config.Config, store *storage.LocalStore, minStatus int
 func (p *Proxy) startWorkers() {
 	p.queue = make(chan captureJob, captureQueueSize)
 	for i := 0; i < captureWorkers; i++ {
+		p.wg.Add(1)
 		go p.worker()
 	}
 }
 
 func (p *Proxy) worker() {
+	defer p.wg.Done()
 	for job := range p.queue {
 		p.runCapture(job)
 	}
+}
+
+// Close stops accepting captures and blocks until all in-flight captures have
+// been written. It is safe to call more than once. Callers that own a Proxy for
+// the lifetime of the process need not call it; it exists for graceful shutdown
+// and to make tests deterministic (drain workers before temp dirs are removed).
+func (p *Proxy) Close() {
+	p.closeOnce.Do(func() { close(p.queue) })
+	p.wg.Wait()
 }
 
 // runCapture executes a single capture with panic recovery.
