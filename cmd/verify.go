@@ -167,6 +167,17 @@ func runVerify(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
+	// Tier-2 recall: if an embedding provider is configured, embed the case text
+	// now and store the vector on the case so future near-miss failures can find
+	// it semantically. Best-effort — a failed embedding never blocks storing.
+	if emb := selectEmbeddingAdapter(cfg); emb != nil {
+		if vec, err := emb.Embed(resolvedCase.EmbedText()); err != nil {
+			ui.Warn(fmt.Sprintf("embedding skipped: %v", err))
+		} else {
+			resolvedCase.Embedding = vec
+		}
+	}
+
 	if err := gs.WriteCase(resolvedCase); err != nil {
 		return fmt.Errorf("store case: %w", err)
 	}

@@ -45,4 +45,22 @@ type Case struct {
 	Category    string    `json:"category"`
 	Confidence  float64   `json:"confidence"`
 	CreatedAt   time.Time `json:"created_at"`
+	// Embedding is an optional semantic vector of the case text, populated at
+	// verify time when an embedding provider is configured. It powers tier-2
+	// (semantic) recall for failures whose fingerprints don't match exactly.
+	// Omitted entirely when embeddings are not in use.
+	Embedding []float64 `json:"embedding,omitempty"`
+}
+
+// EmbedText returns the canonical text used to embed a Case for semantic recall:
+// its fingerprint plus root cause and fix. Keeping this in one place means the
+// query side (ask) and the index side (verify) embed comparable text.
+func (c *Case) EmbedText() string {
+	return c.Fingerprint + "\n" + c.RootCause + "\n" + c.Fix
+}
+
+// FailureEmbedText returns the text used to embed a Failure on the query side so
+// it can be compared against stored Case embeddings.
+func FailureEmbedText(f *Failure) string {
+	return f.Fingerprint + "\n" + f.Error.Type + ": " + f.Error.Message
 }
