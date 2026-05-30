@@ -182,9 +182,21 @@ Example: `GET /users/123 404 not_found` → `GET:/users/:id:404:not_found`
     "port":      3000,
     "proxyPort": 8080,
     "minStatus": 400
+  },
+  "embeddings": {
+    "provider": "openai",
+    "apiKey":   "sk-...",
+    "model":    "text-embedding-3-small"
   }
 }
 ```
+
+`embeddings` is optional and enables **tier-3 semantic recall**. `provider` is
+`"openai"` (needs `apiKey`) or `"ollama"` (local; set `"url"`, default
+`http://localhost:11434`, `model` default `nomic-embed-text`). When absent,
+recall uses tier-1 (exact fingerprint) + tier-2 (component-wise) only — no
+embedding network calls. Recall cascade lives in `cmd/ask.go:loadSimilarCases`;
+`verify` embeds and stores the vector on the `Case`.
 
 Env var overrides (take precedence over file):
 - `CACHET_API_KEY` — overrides `apiKey`
